@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Circle, CircleMarker, MapContainer, Polyline, Popup, TileLayer, useMap } from 'react-leaflet';
-import { Crosshair, RefreshCw } from 'lucide-react';
+import { Crosshair, LocateFixed, RefreshCw } from 'lucide-react';
 
 function splitAntimeridianSegments(points) {
   if (!Array.isArray(points) || points.length === 0) return [];
@@ -18,13 +18,23 @@ function splitAntimeridianSegments(points) {
   return segments.filter((seg) => seg.length >= 2);
 }
 
-function RecenterMap({ center }) {
+function RecenterMap({ center, recenterSignal }) {
   const map = useMap();
+  const hasCenteredRef = useRef(false);
+  const lastSignalRef = useRef(recenterSignal);
+
   useEffect(() => {
-    if (center) {
+    if (!center) return;
+    if (!hasCenteredRef.current) {
+      hasCenteredRef.current = true;
+      map.setView(center, map.getZoom(), { animate: false });
+      return;
+    }
+    if (recenterSignal !== lastSignalRef.current) {
+      lastSignalRef.current = recenterSignal;
       map.panTo(center, { animate: true });
     }
-  }, [center, map]);
+  }, [center, recenterSignal, map]);
   return null;
 }
 
@@ -36,6 +46,7 @@ export default function IssTrackDrawer({
   onRefetch,
   onLocateInSky,
 }) {
+  const [recenterSignal, setRecenterSignal] = useState(0);
   const segments = useMemo(() => splitAntimeridianSegments(issTrack || []), [issTrack]);
   const latest = useMemo(() => {
     if (!issTrack || issTrack.length === 0) return null;
@@ -43,6 +54,12 @@ export default function IssTrackDrawer({
   }, [issTrack]);
 
   const mapCenter = latest ? [latest.latitude, latest.longitude] : [20, 0];
+  const latestLat = latest?.latitude ?? null;
+  const latestLon = latest?.longitude ?? null;
+  const recenterTarget = useMemo(
+    () => (latestLat !== null && latestLon !== null ? [latestLat, latestLon] : null),
+    [latestLat, latestLon]
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -88,7 +105,7 @@ export default function IssTrackDrawer({
             url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
             className="zenith-dark-tiles"
           />
-          <RecenterMap center={latest ? [latest.latitude, latest.longitude] : null} />
+          <RecenterMap center={recenterTarget} recenterSignal={recenterSignal} />
 
           {segments.map((seg, idx) => (
             <Polyline
@@ -149,6 +166,18 @@ export default function IssTrackDrawer({
         </div>
 
         <div style={{ display: 'flex', gap: 8 }}>
+          {latest && (
+            <button
+              type="button"
+              className="secondary-btn"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              onClick={() => setRecenterSignal((n) => n + 1)}
+              title="Center map on current ISS position"
+            >
+              <LocateFixed size={13} />
+              Center on ISS
+            </button>
+          )}
           <button type="button" className="secondary-btn" onClick={() => onRefetch?.()} title="Refresh">
             <RefreshCw size={13} />
           </button>

@@ -71,11 +71,11 @@ export function vector3ToAzAlt(vec) {
 /**
  * Converts J2000 Equatorial (RA in hours, Dec in degrees) to EQJ unit vector matching astronomy-engine.
  */
-export function eqjToUnitVector3(raHours, decDeg) {
+export function eqjToUnitVector3(raHours, decDeg, target = new THREE.Vector3()) {
   const raRad = raHours * 15 * DEG2RAD;
   const decRad = decDeg * DEG2RAD;
   const cosDec = Math.cos(decRad);
-  return new THREE.Vector3(
+  return target.set(
     cosDec * Math.cos(raRad),
     cosDec * Math.sin(raRad),
     Math.sin(decRad)
@@ -159,7 +159,10 @@ export function getLunarPhaseName(phaseDeg) {
 }
 
 export function computeRiseSetTimes(body, observer, date, starCoords = null) {
-  const dayKey = `${date.toISOString().slice(0, 10)}_${observer.latitude.toFixed(2)}_${observer.longitude.toFixed(2)}_${
+  const dayStart = new Date(date);
+  dayStart.setHours(0, 0, 0, 0);
+
+  const dayKey = `${dayStart.getFullYear()}-${dayStart.getMonth() + 1}-${dayStart.getDate()}_${observer.latitude.toFixed(2)}_${observer.longitude.toFixed(2)}_${
     starCoords ? `${starCoords.ra.toFixed(3)}_${starCoords.dec.toFixed(3)}` : body
   }`;
   if (riseSetCache.has(dayKey)) {
@@ -171,9 +174,6 @@ export function computeRiseSetTimes(body, observer, date, starCoords = null) {
     Astronomy.DefineStar(Astronomy.Body.Star1, starCoords.ra, starCoords.dec, 1000);
     targetBody = Astronomy.Body.Star1;
   }
-
-  const dayStart = new Date(date);
-  dayStart.setHours(0, 0, 0, 0);
 
   let riseTime = null;
   let setTime = null;

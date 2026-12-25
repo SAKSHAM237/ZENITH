@@ -695,6 +695,11 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       }
     };
 
+    // Pre-allocated scratch vectors for zero-GC mobile tap picking
+    const pickProj = new THREE.Vector3();
+    const pickWorldVec = new THREE.Vector3();
+    const pickTempVec = new THREE.Vector3();
+
     const pickNearestObject = (clientX, clientY) => {
       const rect = canvas.getBoundingClientRect();
       const width = rect.width;
@@ -711,20 +716,19 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         observer: obs,
         toggles: tg,
       } = stateRef.current;
-      const proj = new THREE.Vector3();
       const candidates = [];
 
       const projectPoint = (worldVec) => {
-        proj.copy(worldVec).project(camera);
-        if (proj.z >= 1) return null;
+        pickProj.copy(worldVec).project(camera);
+        if (pickProj.z >= 1) return null;
         return {
-          sx: (proj.x * 0.5 + 0.5) * width,
-          sy: (-proj.y * 0.5 + 0.5) * height,
+          sx: (pickProj.x * 0.5 + 0.5) * width,
+          sy: (-pickProj.y * 0.5 + 0.5) * height,
         };
       };
 
       if (iss && (!tg.landscape || iss.altitude >= -1)) {
-        const p = projectPoint(azAltToVector3(iss.azimuth, iss.altitude, 476));
+        const p = projectPoint(azAltToVector3(iss.azimuth, iss.altitude, 476, pickTempVec));
         if (p) {
           const dist = Math.hypot(p.sx - px, p.sy - py);
           if (dist < 26) candidates.push({ dist, priority: 0, obj: iss });
@@ -733,7 +737,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
 
       for (const body of bodies) {
         if (tg.landscape && body.altitude < -2) continue;
-        const p = projectPoint(azAltToVector3(body.azimuth, body.altitude, 480));
+        const p = projectPoint(azAltToVector3(body.azimuth, body.altitude, 480, pickTempVec));
         if (p) {
           const dist = Math.hypot(p.sx - px, p.sy - py);
           if (dist < 28) candidates.push({ dist, priority: 1, obj: body });
@@ -743,7 +747,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       if (Array.isArray(jMoons) && viewRef.current.fov < 25) {
         for (const m of jMoons) {
           if (tg.landscape && m.altitude < -2) continue;
-          const p = projectPoint(azAltToVector3(m.azimuth, m.altitude, 479));
+          const p = projectPoint(azAltToVector3(m.azimuth, m.altitude, 479, pickTempVec));
           if (p) {
             const dist = Math.hypot(p.sx - px, p.sy - py);
             if (dist < 18) candidates.push({ dist, priority: 1, obj: m });
@@ -752,17 +756,15 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       }
 
       // Check Deep Sky Objects (Messier, Caldwell, NGC/IC, nebulae, galaxies)
-      const worldStar = new THREE.Vector3();
       if (tg.dsos) {
         const dsoLimitMag = viewRef.current.fov < 25 ? 13 : viewRef.current.fov < 50 ? 10.5 : 8.5;
         for (const dso of DSOS) {
           if (!dso.isMessier && !dso.isCaldwell && dso.mag !== null && dso.mag > dsoLimitMag) continue;
-          worldStar
-            .copy(eqjToUnitVector3(dso.ra, dso.dec))
+          eqjToUnitVector3(dso.ra, dso.dec, pickWorldVec)
             .multiplyScalar(SKY_RADIUS - 13)
             .applyQuaternion(celestialGroup.quaternion);
-          if (tg.landscape && worldStar.y < -6) continue;
-          const p = projectPoint(worldStar);
+          if (tg.landscape && pickWorldVec.y < -6) continue;
+          const p = projectPoint(pickWorldVec);
           if (p) {
             const dist = Math.hypot(p.sx - px, p.sy - py);
             if (dist < 22) {
@@ -777,7 +779,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         for (const mb of minors) {
           if (tg.landscape && mb.altitude < -2) continue;
           if (mb.typeCode !== 'DP' && viewRef.current.fov > 55 && mb.magnitude !== null && mb.magnitude > 9.5) continue;
-          const p = projectPoint(azAltToVector3(mb.azimuth, mb.altitude, 478));
+          const p = projectPoint(azAltToVector3(mb.azimuth, mb.altitude, 478, pickTempVec));
           if (p) {
             const dist = Math.hypot(p.sx - px, p.sy - py);
             if (dist < 18) {
@@ -791,12 +793,11 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       const starLimitMag = viewRef.current.fov < 25 ? 7.5 : viewRef.current.fov < 45 ? 6.4 : 5.2;
       for (const s of STARS) {
         if (s.mag > starLimitMag) break;
-        worldStar
-          .copy(eqjToUnitVector3(s.ra, s.dec))
+        eqjToUnitVector3(s.ra, s.dec, pickWorldVec)
           .multiplyScalar(SKY_RADIUS - 10)
           .applyQuaternion(celestialGroup.quaternion);
-        if (tg.landscape && worldStar.y < -8) continue;
-        const p = projectPoint(worldStar);
+        if (tg.landscape && pickWorldVec.y < -8) continue;
+        const p = projectPoint(pickWorldVec);
         if (p) {
           const dist = Math.hypot(p.sx - px, p.sy - py);
           if (dist < 20) {
@@ -812,12 +813,11 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       // Check constellation centers when constellations are visible
       if (tg.constellations || tg.constellationLabels) {
         for (const c of CONSTELLATIONS) {
-          worldStar
-            .copy(eqjToUnitVector3(c.ra, c.dec))
+          eqjToUnitVector3(c.ra, c.dec, pickWorldVec)
             .multiplyScalar(SKY_RADIUS - 12)
             .applyQuaternion(celestialGroup.quaternion);
-          if (tg.landscape && worldStar.y < 0) continue;
-          const p = projectPoint(worldStar);
+          if (tg.landscape && pickWorldVec.y < 0) continue;
+          const p = projectPoint(pickWorldVec);
           if (p) {
             const dist = Math.hypot(p.sx - px, p.sy - py);
             if (dist < 22) {
