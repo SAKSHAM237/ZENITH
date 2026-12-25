@@ -16,8 +16,14 @@ import { startSchedulers } from './services/ingestion/scheduler.js';
 export async function createServer() {
   await mongoose.connect(config.mongoUri);
   const tsInfo = await ensureIssTimeSeriesCollection(config.issTtlSeconds);
+  let mongoHost = 'MongoDB';
+  try {
+    mongoHost = new URL(config.mongoUri).host || 'MongoDB';
+  } catch {
+    mongoHost = 'MongoDB';
+  }
   console.log(
-    `[MongoDB] Connected (${config.mongoUri}); iss_positions=${tsInfo.type}, TTL=${tsInfo.expireAfterSeconds}s`
+    `[MongoDB] Connected (${mongoHost}); iss_positions=${tsInfo.type}, TTL=${tsInfo.expireAfterSeconds}s`
   );
 
   const app = express();
