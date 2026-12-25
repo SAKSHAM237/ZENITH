@@ -13,7 +13,14 @@ import {
   eqjToUnitVector3,
   vector3ToAzAlt,
 } from '../utils/astronomy.js';
-import { computeTargetGuidance } from '../utils/gyroOrientation.js';
+import {
+  applyYawOffset,
+  computeAdaptiveSlerpAlpha,
+  computeHorizonRoll,
+  computeTargetGuidance,
+  levelCameraHorizon,
+  normalizeSigned180,
+} from '../utils/gyroOrientation.js';
 import {
   createAtmosphereMaterial,
   createLunarSurfaceTexture,
@@ -210,6 +217,10 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     sensorEnabled,
     sensorQuaternionRef,
     hasLiveSensorSampleRef,
+    firstMeasureRef,
+    yawOffsetRef,
+    horizonLockedRef,
+    onNudgeYawOffset,
     onTelemetryUpdate,
     onGuidanceUpdate,
   },
@@ -225,6 +236,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     selectedObject,
     toggles,
     sensorEnabled,
+    onNudgeYawOffset,
   });
 
   stateRef.current = {
@@ -235,6 +247,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     selectedObject,
     toggles,
     sensorEnabled,
+    onNudgeYawOffset,
   };
 
   const viewRef = useRef({
@@ -539,15 +552,20 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         return;
       }
 
-      if (activePointers.size === 1 && dragStart && !stateRef.current.sensorEnabled) {
+      if (activePointers.size === 1 && dragStart) {
         const dx = e.clientX - dragStart.x;
         const dy = e.clientY - dragStart.y;
         totalDragDist += Math.hypot(dx, dy);
         dragStart = { x: e.clientX, y: e.clientY };
 
         const scale = viewRef.current.fov / Math.max(container.clientHeight, 500);
-        viewRef.current.az = (((viewRef.current.az - dx * scale) % 360) + 360) % 360;
-        viewRef.current.alt = Math.max(-88, Math.min(88, viewRef.current.alt + dy * scale));
+        if (stateRef.current.sensorEnabled) {
+          // Stellarium-style live horizontal compass fine-tune offset while gyro remains active
+          stateRef.current.onNudgeYawOffset?.(-dx * scale);
+        } else {
+          viewRef.current.az = (((viewRef.current.az - dx * scale) % 360) + 360) % 360;
+          viewRef.current.alt = Math.max(-88, Math.min(88, viewRef.current.alt + dy * scale));
+        }
       }
     };
 
@@ -641,7 +659,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     };
 
     const onPointerUp = (e) => {
-      const wasSingleClick = activePointers.size === 1 && totalDragDist < 6;
+      const wasSingleClick = activePointers.size === 1 && totalDragDist < 8;
       activePointers.delete(e.pointerId);
       if (activePointers.size < 2) prevPinchDist = null;
       if (activePointers.size === 0) dragStart = null;
@@ -673,10 +691,21 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     // Animation loop
     let animId = 0;
     let lastUiSync = 0;
+    let lastFrameTime = performance.now();
+    let smoothedLabelRollDeg = 0;
     const lookDir = new THREE.Vector3();
     const tmpVec = new THREE.Vector3();
+    const desiredSensorQuat = new THREE.Quaternion();
     const manualEuler = new THREE.Euler(0, 0, 0, 'YXZ');
     let prevSensorMode = stateRef.current.sensorEnabled;
+
+    const applyLabelRoll = (el, baseTransform, rollDeg) => {
+      if (Math.abs(rollDeg) < 0.4) {
+        el.style.transform = baseTransform;
+      } else {
+        el.style.transform = `${baseTransform} rotate(${rollDeg.toFixed(1)}deg)`;
+      }
+    };
 
     const projectToScreen = (worldVec, width, height) => {
       tmpVec.copy(worldVec).project(camera);
@@ -691,6 +720,8 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
 
     const renderFrame = (now) => {
       animId = requestAnimationFrame(renderFrame);
+      const dtSec = Math.max(0.001, Math.min(0.1, (now - lastFrameTime) / 1000));
+      lastFrameTime = now;
 
       const {
         simDate: curDate,
@@ -702,18 +733,31 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         sensorEnabled: isSensor,
       } = stateRef.current;
 
-      // Sync manual angles when leaving sensor mode so view stays put
+      // Sync manual angles when leaving sensor mode so view stays put and horizon levels cleanly
       if (prevSensorMode && !isSensor) {
         camera.getWorldDirection(lookDir);
         const { azimuth, altitude } = vector3ToAzAlt(lookDir);
         viewRef.current.az = azimuth;
         viewRef.current.alt = Math.max(-88, Math.min(88, altitude));
+        smoothedLabelRollDeg = 0;
       }
       prevSensorMode = isSensor;
 
-      // Camera orientation (Sensor Quaternion SLERP vs Manual Drag/Slew)
+      // Camera orientation (FOV-scaled frame-rate-independent Sensor SLERP vs Manual Drag/Slew)
       if (isSensor && hasLiveSensorSampleRef?.current && sensorQuaternionRef?.current) {
-        camera.quaternion.slerp(sensorQuaternionRef.current, 0.15);
+        applyYawOffset(sensorQuaternionRef.current, yawOffsetRef?.current || 0, desiredSensorQuat);
+        if (horizonLockedRef?.current) {
+          levelCameraHorizon(desiredSensorQuat, desiredSensorQuat);
+        }
+        const isFirst = Boolean(firstMeasureRef?.current);
+        const deltaRad = camera.quaternion.angleTo(desiredSensorQuat);
+        const alpha = computeAdaptiveSlerpAlpha(camera.fov, deltaRad, dtSec, isFirst);
+        if (isFirst) {
+          camera.quaternion.copy(desiredSensorQuat);
+          if (firstMeasureRef) firstMeasureRef.current = false;
+        } else {
+          camera.quaternion.slerp(desiredSensorQuat, alpha);
+        }
       } else {
         const slew = viewRef.current.slew;
         if (slew) {
@@ -784,18 +828,30 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
 
       renderer.render(scene, camera);
 
-      // Project crisp 2D labels
+      // Project crisp 2D labels (with Stellarium-style gravity-aligned counter-rotation in free-roll mode)
+      let targetLabelRollDeg = 0;
+      if (isSensor && hasLiveSensorSampleRef?.current && !horizonLockedRef?.current) {
+        const { rollDeg, stability } = computeHorizonRoll(camera.quaternion);
+        targetLabelRollDeg = rollDeg * stability;
+        const rollDelta = normalizeSigned180(targetLabelRollDeg - smoothedLabelRollDeg);
+        const rollLerp = 1 - Math.exp(-14 * dtSec);
+        smoothedLabelRollDeg = normalizeSigned180(smoothedLabelRollDeg + rollDelta * rollLerp);
+      } else {
+        smoothedLabelRollDeg = 0;
+      }
+
       const pool = domPoolRef.current;
       const width = container.clientWidth;
       const height = container.clientHeight;
 
       if (pool) {
         for (const c of pool.cardinalEls) {
-          const p = projectToScreen(azAltToVector3(c.az, 0.2, SKY_RADIUS - 52), width, height);
+          const p = projectToScreen(azAltToVector3(c.az, 0.2, SKY_RADIUS - 52, tmpVec), width, height);
           if (p) {
             c.el.style.display = 'block';
             c.el.style.left = `${p.x}px`;
             c.el.style.top = `${p.y}px`;
+            applyLabelRoll(c.el, 'translate(-50%, -100%)', smoothedLabelRollDeg);
           } else {
             c.el.style.display = 'none';
           }
@@ -817,6 +873,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
             c.el.style.display = 'block';
             c.el.style.left = `${p.x}px`;
             c.el.style.top = `${p.y}px`;
+            applyLabelRoll(c.el, 'translate(-50%, -50%)', smoothedLabelRollDeg);
           } else {
             c.el.style.display = 'none';
           }
@@ -838,6 +895,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
             s.el.style.display = 'block';
             s.el.style.left = `${p.x}px`;
             s.el.style.top = `${p.y}px`;
+            applyLabelRoll(s.el, 'translate(10px, -50%)', smoothedLabelRollDeg);
           } else {
             s.el.style.display = 'none';
           }
@@ -850,18 +908,19 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
             el.style.display = 'none';
             continue;
           }
-          const p = projectToScreen(azAltToVector3(body.azimuth, body.altitude, 480), width, height);
+          const p = projectToScreen(azAltToVector3(body.azimuth, body.altitude, 480, tmpVec), width, height);
           if (p) {
             el.style.display = 'block';
             el.style.left = `${p.x}px`;
             el.style.top = `${p.y}px`;
+            applyLabelRoll(el, 'translate(10px, -50%)', smoothedLabelRollDeg);
           } else {
             el.style.display = 'none';
           }
         }
 
         if (curIss && (!curToggles.landscape || curIss.altitude >= -2)) {
-          const p = projectToScreen(azAltToVector3(curIss.azimuth, curIss.altitude, 476), width, height);
+          const p = projectToScreen(azAltToVector3(curIss.azimuth, curIss.altitude, 476, tmpVec), width, height);
           if (p) {
             pool.issMarkerEl.style.display = 'block';
             pool.issMarkerEl.style.left = `${p.x}px`;
@@ -869,6 +928,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
             pool.issLabelEl.style.display = 'block';
             pool.issLabelEl.style.left = `${p.x}px`;
             pool.issLabelEl.style.top = `${p.y}px`;
+            applyLabelRoll(pool.issLabelEl, 'translate(10px, -50%)', smoothedLabelRollDeg);
           } else {
             pool.issMarkerEl.style.display = 'none';
             pool.issLabelEl.style.display = 'none';
@@ -879,7 +939,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         }
 
         if (curSelected) {
-          const selPos = azAltToVector3(curSelected.azimuth, curSelected.altitude, 480);
+          const selPos = azAltToVector3(curSelected.azimuth, curSelected.altitude, 480, tmpVec);
           const p = projectToScreen(selPos, width, height);
           if (p) {
             pool.reticleEl.style.display = 'block';
@@ -932,7 +992,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         container.removeChild(canvas);
       }
     };
-  }, [onSelectObject, onTelemetryUpdate, onGuidanceUpdate, sensorQuaternionRef, hasLiveSensorSampleRef]);
+  }, [onSelectObject, onTelemetryUpdate, onGuidanceUpdate, sensorQuaternionRef, hasLiveSensorSampleRef, firstMeasureRef, yawOffsetRef, horizonLockedRef]);
 
   return (
     <div className="sky-viewport">

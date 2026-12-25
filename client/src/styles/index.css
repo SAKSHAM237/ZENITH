@@ -57,6 +57,7 @@ select {
   inset: 0;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: #03060d;
 }
@@ -219,9 +220,9 @@ select {
 /* Top Bar */
 .hud-top {
   position: absolute;
-  top: 16px;
-  left: 16px;
-  right: 16px;
+  top: max(16px, env(safe-area-inset-top));
+  left: max(16px, env(safe-area-inset-left));
+  right: max(16px, env(safe-area-inset-right));
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -463,9 +464,9 @@ select {
 /* Bottom Bar */
 .hud-bottom {
   position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: 16px;
+  left: max(16px, env(safe-area-inset-left));
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
@@ -666,6 +667,184 @@ select {
   font-family: var(--font-mono);
   color: #bdf7e6;
   white-space: nowrap;
+}
+
+/* Stellarium-style Mobile Sensor HUD & Calibration Modal */
+.sensor-crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 26px;
+  height: 26px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 9;
+  border: 1px solid rgba(108, 232, 194, 0.36);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.sensor-crosshair::before,
+.sensor-crosshair::after {
+  content: '';
+  position: absolute;
+  background: rgba(108, 232, 194, 0.5);
+}
+
+.sensor-crosshair::before {
+  width: 36px;
+  height: 1px;
+}
+
+.sensor-crosshair::after {
+  width: 1px;
+  height: 36px;
+}
+
+.sensor-crosshair-dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: rgba(108, 232, 194, 0.9);
+}
+
+.sensor-status-bar {
+  position: fixed;
+  top: calc(max(16px, env(safe-area-inset-top)) + 48px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border-color: rgba(108, 232, 194, 0.28);
+  z-index: 16;
+  max-width: calc(100vw - 24px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.sensor-status-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.sensor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  padding: 2px 5px;
+}
+
+.sensor-chip-source {
+  color: #6ce8c2;
+  font-weight: 500;
+}
+
+.sensor-chip-muted {
+  color: var(--text-secondary);
+}
+
+.sensor-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.sensor-chip-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.sensor-chip-btn.active {
+  color: #6ce8c2;
+  background: rgba(108, 232, 194, 0.14);
+  border-color: rgba(108, 232, 194, 0.35);
+}
+
+.sensor-chip-btn.warn {
+  color: #ffd596;
+  background: rgba(245, 185, 107, 0.16);
+  border-color: rgba(245, 185, 107, 0.45);
+  animation: sensorPulse 1.8s ease-in-out infinite;
+}
+
+@keyframes sensorPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(245, 185, 107, 0.15);
+  }
+  50% {
+    box-shadow: 0 0 10px 1px rgba(245, 185, 107, 0.35);
+  }
+}
+
+.sensor-fig8-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px;
+  border-radius: 12px;
+  background: rgba(108, 232, 194, 0.06);
+  border: 1px solid rgba(108, 232, 194, 0.18);
+  margin-bottom: 12px;
+}
+
+.sensor-fig8-svg {
+  width: 176px;
+  height: 82px;
+}
+
+.sensor-fig8-track {
+  fill: none;
+  stroke: rgba(108, 232, 194, 0.38);
+  stroke-width: 2.5;
+  stroke-dasharray: 5 4;
+}
+
+.sensor-fig8-dot {
+  fill: #6ce8c2;
+  filter: drop-shadow(0 0 6px rgba(108, 232, 194, 0.85));
+}
+
+.sensor-fig8-caption {
+  font-size: 12px;
+  color: #cfe0f7;
+  text-align: center;
+  line-height: 1.4;
+}
+
+.sensor-cal-tips {
+  list-style: disc;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.sensor-cal-tips strong {
+  color: var(--text-primary);
 }
 
 /* Diagnostic Toast */
@@ -904,6 +1083,21 @@ select {
 
   .hud-telemetry {
     display: none;
+  }
+
+  .zenith-root.sensor-mode .hud-telemetry {
+    display: block;
+    bottom: auto;
+    top: calc(max(16px, env(safe-area-inset-top)) + 84px);
+    font-size: 10px;
+  }
+
+  .object-info-card {
+    top: calc(max(16px, env(safe-area-inset-top)) + 54px);
+  }
+
+  .zenith-root.sensor-mode .object-info-card {
+    top: calc(max(16px, env(safe-area-inset-top)) + 104px);
   }
 
   .brand-badge {

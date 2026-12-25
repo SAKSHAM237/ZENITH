@@ -7,6 +7,7 @@ import BottomToolbar from './components/BottomToolbar.jsx';
 import LocationModal from './components/LocationModal.jsx';
 import ObjectInfoCard from './components/ObjectInfoCard.jsx';
 import SearchBar from './components/SearchBar.jsx';
+import SensorHud from './components/SensorHud.jsx';
 import SkyDomeCanvas from './components/SkyDomeCanvas.jsx';
 import TargetFinderOverlay from './components/TargetFinderOverlay.jsx';
 import TimeScrubber from './components/TimeScrubber.jsx';
@@ -69,7 +70,27 @@ export default function App() {
     return () => window.clearTimeout(t);
   }, [diagnosticToast]);
 
-  const { sensorEnabled, targetQuaternionRef, hasLiveSensorSampleRef, toggleSensor } = useGyroCompass({
+  const {
+    sensorEnabled,
+    sensorSource,
+    calibrationState,
+    accuracyDeg,
+    declinationDeg,
+    yawOffsetDeg,
+    horizonLocked,
+    wakeLockActive,
+    targetQuaternionRef,
+    hasLiveSensorSampleRef,
+    firstMeasureRef,
+    yawOffsetRef,
+    horizonLockedRef,
+    toggleSensor,
+    nudgeYawOffset,
+    resetYawOffset,
+    toggleHorizonLock,
+    resetInterferenceWarning,
+  } = useGyroCompass({
+    location,
     onDiagnostic: showToast,
   });
 
@@ -251,7 +272,7 @@ export default function App() {
   }, []);
 
   return (
-    <div className={`zenith-root${nightMode ? ' night-mode' : ''}`}>
+    <div className={`zenith-root${nightMode ? ' night-mode' : ''}${sensorEnabled ? ' sensor-mode' : ''}`}>
       <SkyDomeCanvas
         ref={skyRef}
         simDate={simDate}
@@ -264,6 +285,10 @@ export default function App() {
         sensorEnabled={sensorEnabled}
         sensorQuaternionRef={targetQuaternionRef}
         hasLiveSensorSampleRef={hasLiveSensorSampleRef}
+        firstMeasureRef={firstMeasureRef}
+        yawOffsetRef={yawOffsetRef}
+        horizonLockedRef={horizonLockedRef}
+        onNudgeYawOffset={nudgeYawOffset}
         onTelemetryUpdate={setTelemetry}
         onGuidanceUpdate={setGuidance}
       />
@@ -327,6 +352,22 @@ export default function App() {
           selectedObject={selectedObject}
           guidance={guidance}
           sensorEnabled={sensorEnabled}
+        />
+
+        {/* Stellarium-style Live Compass / Gyro Status Bar & Calibration Guide */}
+        <SensorHud
+          sensorEnabled={sensorEnabled}
+          sensorSource={sensorSource}
+          calibrationState={calibrationState}
+          accuracyDeg={accuracyDeg}
+          declinationDeg={declinationDeg}
+          yawOffsetDeg={yawOffsetDeg}
+          horizonLocked={horizonLocked}
+          wakeLockActive={wakeLockActive}
+          hasSelectedObject={Boolean(selectedObject)}
+          onToggleHorizonLock={toggleHorizonLock}
+          onResetYawOffset={resetYawOffset}
+          onResetInterference={resetInterferenceWarning}
         />
 
         {/* Slide-Over Data Drawers (ISS Map, NEO Radar, EONET Events) */}

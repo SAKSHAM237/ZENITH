@@ -4,10 +4,10 @@ import {
   Compass,
   Eye,
   Globe,
+  Grid3x3,
   Maximize2,
   Minimize2,
   Mountain,
-  Orbit,
   Sparkles,
   Tag,
 } from 'lucide-react';
@@ -40,7 +40,7 @@ export default function BottomToolbar({
     {
       key: 'azGrid',
       label: 'Azimuthal Grid (Alt/Az)',
-      icon: Compass,
+      icon: Grid3x3,
       active: toggles.azGrid,
       onClick: () => onToggle('azGrid'),
     },
@@ -104,7 +104,7 @@ export default function BottomToolbar({
         aria-pressed={sensorEnabled}
         onClick={onToggleSensor}
       >
-        <Orbit size={16} />
+        <Compass size={16} />
       </button>
 
       <button
