@@ -73,13 +73,33 @@ export default function ObjectInfoCard({ object, sensorEnabled, onCenter, onClos
           <div className="info-cell-value">{object.distanceLabel || '—'}</div>
         </div>
         <div>
-          <div className="info-cell-label">Rise / Set</div>
+          <div className="info-cell-label">
+            {object.category === 'iss'
+              ? 'Velocity'
+              : object.category === 'dso'
+                ? 'Angular Size'
+                : object.category === 'minor'
+                  ? 'Orbit (a / e / i)'
+                  : 'Rise / Set'}
+          </div>
           <div className="info-cell-value">
             {object.category === 'iss'
               ? `${Math.round(object.velocityKmh || 0).toLocaleString()} km/h`
-              : `${formatTimeShort(object.riseTime)} / ${formatTimeShort(object.setTime)}`}
+              : object.category === 'dso'
+                ? object.majAx > 0
+                  ? `${object.majAx.toFixed(1)}'`
+                  : '—'
+                : object.category === 'minor' && Number.isFinite(object.aAU)
+                  ? `${object.aAU.toFixed(2)} AU / ${object.e.toFixed(2)} / ${object.iDeg.toFixed(1)}°`
+                  : `${formatTimeShort(object.riseTime)} / ${formatTimeShort(object.setTime)}`}
           </div>
         </div>
+        {object.category === 'dso' && object.aliases && (
+          <div style={{ gridColumn: '1 / -1' }}>
+            <div className="info-cell-label">Cross-Index Catalog IDs</div>
+            <div className="info-cell-value">{object.aliases}</div>
+          </div>
+        )}
       </div>
     </aside>
   );

@@ -30,7 +30,7 @@ export default defineConfig(({ mode }) => {
     },
     build: {
       sourcemap: false,
-      chunkSizeWarningLimit: 900,
+      chunkSizeWarningLimit: 1300,
       rollupOptions: {
         output: {
           manualChunks: {
@@ -38,6 +38,7 @@ export default defineConfig(({ mode }) => {
             astronomy: ['astronomy-engine'],
             leaflet: ['leaflet', 'react-leaflet'],
             apollo: ['@apollo/client', 'graphql'],
+            catalogs: ['./src/data/stars.json', './src/data/dsos.json', './src/data/minorBodies.json', './src/data/constellations.json'],
           },
         },
       },

@@ -14,12 +14,17 @@ import TimeScrubber from './components/TimeScrubber.jsx';
 import ModuleDrawer from './components/drawers/ModuleDrawer.jsx';
 import { useGyroCompass } from './hooks/useGyroCompass.js';
 import {
+  computeAllMinorBodies,
   computeConstellationHorizontal,
+  computeDsoHorizontal,
   computeIssHorizontal,
+  computeJupiterMoons,
+  computeMinorBodyHorizontal,
   computeSolarSystemBodies,
   computeStarHorizontal,
   getCompassCardinal,
 } from './utils/astronomy.js';
+import { MINOR_BODIES } from './utils/catalogs.js';
 
 const DEFAULT_LOCATION = {
   label: 'Greenwich, UK',
@@ -45,6 +50,8 @@ export default function App() {
   const [toggles, setToggles] = useState({
     constellations: true,
     constellationLabels: true,
+    dsos: true,
+    minorBodies: true,
     azGrid: false,
     eqGrid: false,
     atmosphere: true,
@@ -178,6 +185,21 @@ export default function App() {
     [simDate, observer]
   );
 
+  const jupiterMoons = useMemo(
+    () => computeJupiterMoons(simDate, observer),
+    [simDate, observer]
+  );
+
+  // Propagate 450+ minor bodies on a 30s bucket (or immediately on time scrub / location change)
+  const minorBucketMs = useMemo(
+    () => Math.floor(simDate.getTime() / 30000) * 30000,
+    [simDate]
+  );
+  const minorBodies = useMemo(
+    () => computeAllMinorBodies(MINOR_BODIES, new Date(minorBucketMs), observer),
+    [minorBucketMs, observer]
+  );
+
   const latestIssPoint = useMemo(() => {
     const list = issData?.issTrack;
     if (!Array.isArray(list) || list.length === 0) return null;
@@ -196,6 +218,15 @@ export default function App() {
     if (selectedRef.kind === 'solar') {
       return solarBodies.find((b) => b.key === selectedRef.key) || null;
     }
+    if (selectedRef.kind === 'jupitermoon') {
+      return jupiterMoons.find((m) => m.key === selectedRef.key) || null;
+    }
+    if (selectedRef.kind === 'dso' && selectedRef.dso) {
+      return computeDsoHorizontal(selectedRef.dso, simDate, observer);
+    }
+    if (selectedRef.kind === 'minor' && selectedRef.minor) {
+      return computeMinorBodyHorizontal(selectedRef.minor, simDate, observer);
+    }
     if (selectedRef.kind === 'star' && selectedRef.star) {
       return computeStarHorizontal(selectedRef.star, simDate, observer);
     }
@@ -203,7 +234,7 @@ export default function App() {
       return computeConstellationHorizontal(selectedRef.constellation, simDate, observer);
     }
     return selectedRef.fallback || null;
-  }, [selectedRef, issObject, solarBodies, simDate, observer]);
+  }, [selectedRef, issObject, solarBodies, jupiterMoons, simDate, observer]);
 
   const handleSelectCanvasObject = useCallback((obj) => {
     if (!obj) {
@@ -214,13 +245,20 @@ export default function App() {
       setSelectedRef({ kind: 'iss', fallback: obj });
     } else if (obj.category === 'solar') {
       setSelectedRef({ kind: 'solar', key: obj.key, fallback: obj });
+    } else if (obj.category === 'jupitermoon') {
+      setSelectedRef({ kind: 'jupitermoon', key: obj.key, fallback: obj });
+    } else if (obj.category === 'dso' && obj.dso) {
+      setSelectedRef({ kind: 'dso', dso: obj.dso, fallback: obj });
+    } else if (obj.category === 'minor' && obj.elem) {
+      setSelectedRef({ kind: 'minor', minor: obj.elem, fallback: obj });
     } else if (obj.category === 'star') {
       setSelectedRef({
         kind: 'star',
         star: {
           id: Number(obj.key),
           name: obj.name,
-          con: obj.con,
+          bayer: obj.bayer || '',
+          con: obj.con || '',
           ra: obj.ra,
           dec: obj.dec,
           mag: obj.magnitude,
@@ -243,6 +281,9 @@ export default function App() {
     (resolved) => {
       if (resolved.kind === 'iss') setSelectedRef({ kind: 'iss' });
       else if (resolved.kind === 'solar') setSelectedRef({ kind: 'solar', key: resolved.key });
+      else if (resolved.kind === 'jupitermoon') setSelectedRef({ kind: 'jupitermoon', key: resolved.key });
+      else if (resolved.kind === 'dso') setSelectedRef({ kind: 'dso', dso: resolved.dso });
+      else if (resolved.kind === 'minor') setSelectedRef({ kind: 'minor', minor: resolved.minor });
       else if (resolved.kind === 'star') setSelectedRef({ kind: 'star', star: resolved.star });
       else if (resolved.kind === 'constellation') {
         setSelectedRef({ kind: 'constellation', constellation: resolved.constellation });
@@ -278,6 +319,8 @@ export default function App() {
         simDate={simDate}
         observer={observer}
         solarBodies={solarBodies}
+        jupiterMoons={jupiterMoons}
+        minorBodies={minorBodies}
         issObject={issObject}
         selectedObject={selectedObject}
         onSelectObject={handleSelectCanvasObject}
@@ -306,6 +349,8 @@ export default function App() {
               simDate={simDate}
               observer={observer}
               solarBodies={solarBodies}
+              jupiterMoons={jupiterMoons}
+              minorBodies={minorBodies}
               issObject={issObject}
               onSelectTarget={handleSearchSelect}
             />

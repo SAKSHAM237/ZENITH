@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Aperture,
   CloudSun,
   Compass,
   Eye,
@@ -8,6 +9,7 @@ import {
   Maximize2,
   Minimize2,
   Mountain,
+  Orbit,
   Sparkles,
   Tag,
 } from 'lucide-react';
@@ -36,6 +38,20 @@ export default function BottomToolbar({
       icon: Tag,
       active: toggles.constellationLabels,
       onClick: () => onToggle('constellationLabels'),
+    },
+    {
+      key: 'dsos',
+      label: 'Deep Sky Objects (Messier / Caldwell / NGC)',
+      icon: Aperture,
+      active: toggles.dsos,
+      onClick: () => onToggle('dsos'),
+    },
+    {
+      key: 'minorBodies',
+      label: 'Dwarf Planets, Asteroids & Comets',
+      icon: Orbit,
+      active: toggles.minorBodies,
+      onClick: () => onToggle('minorBodies'),
     },
     {
       key: 'azGrid',

@@ -2,12 +2,17 @@ import assert from 'node:assert/strict';
 import * as Astronomy from 'astronomy-engine';
 import * as THREE from 'three';
 import CONSTELLATIONS from '../src/data/constellations.json' with { type: 'json' };
-import STARS from '../src/data/stars.json' with { type: 'json' };
+import { DSOS, MINOR_BODIES, STARS } from '../src/utils/catalogs.js';
 import {
   azAltToVector3,
+  computeAllMinorBodies,
+  computeDsoHorizontal,
   computeIssHorizontal,
+  computeJupiterMoons,
+  computeKeplerHelioEquatorial,
   computeSolarSystemBodies,
   computeStarHorizontal,
+  dateToJulianDate,
   eqjToThreeQuaternion,
   eqjToUnitVector3,
   vector3ToAzAlt,
@@ -40,13 +45,24 @@ function getCameraAzAlt(quat) {
   return vector3ToAzAlt(dir);
 }
 
-console.log('1. Verifying star catalog & constellations integrity...');
-assert.ok(STARS.length >= 300, `Expected >= 300 stars, got ${STARS.length}`);
+console.log('1. Verifying imported Stellarium star, DSO, minor-body & constellation catalogs...');
+assert.ok(STARS.length >= 25000, `Expected >= 25000 Stellarium stars, got ${STARS.length}`);
 assert.ok(
-  STARS.filter((s) => s.name).length >= 50,
-  `Expected >= 50 named stars, got ${STARS.filter((s) => s.name).length}`
+  STARS.filter((s) => s.name).length >= 650,
+  `Expected >= 650 proper-named stars, got ${STARS.filter((s) => s.name).length}`
 );
-assert.ok(CONSTELLATIONS.length >= 20, `Expected >= 20 constellations, got ${CONSTELLATIONS.length}`);
+assert.ok(CONSTELLATIONS.length >= 88, `Expected >= 88 constellations, got ${CONSTELLATIONS.length}`);
+assert.ok(DSOS.length >= 1500, `Expected >= 1500 DSOs, got ${DSOS.length}`);
+assert.equal(DSOS.filter((d) => d.isMessier).length, 110, 'Must contain all 110 Messier objects');
+assert.equal(DSOS.filter((d) => d.isCaldwell).length, 110, 'Must contain all 110 Caldwell objects');
+assert.ok(DSOS.find((d) => d.desig === 'M 31' && /Andromeda/i.test(d.name)), 'M 31 Andromeda present');
+assert.ok(DSOS.find((d) => d.desig === 'M 42' && /Orion/i.test(d.name)), 'M 42 Orion Nebula present');
+assert.ok(DSOS.find((d) => d.desig === 'M 45' && /Pleiades/i.test(d.name)), 'M 45 Pleiades present');
+assert.ok(MINOR_BODIES.length >= 450, `Expected >= 450 minor bodies, got ${MINOR_BODIES.length}`);
+assert.ok(MINOR_BODIES.find((m) => m.name === 'Ceres'), 'Ceres present');
+assert.ok(MINOR_BODIES.find((m) => m.name === 'Vesta'), 'Vesta present');
+assert.ok(MINOR_BODIES.find((m) => m.name === 'Eris'), 'Eris present');
+assert.ok(MINOR_BODIES.find((m) => /Halley/i.test(m.name)), '1P/Halley present');
 
 console.log('2. Verifying EQJ-to-Three.js rotation matrix matches Horizon()...');
 const testDate = new Date('2026-12-22T06:00:00Z');
@@ -62,12 +78,59 @@ const siriusHor = computeStarHorizontal(sirius, testDate, obs);
 assertClose(siriusAzAltFromQuat.azimuth, siriusHor.azimuth, 0.05, 'Sirius Azimuth match');
 assertClose(siriusAzAltFromQuat.altitude, siriusHor.altitude, 0.5, 'Sirius Altitude match');
 
-console.log('3. Verifying Solar System Ephemeris & Topocentric ISS Projection...');
+console.log('3. Verifying Solar System Ephemeris (incl. Pluto, Galilean Moons, Kepler Solver) & ISS Projection...');
 const solar = computeSolarSystemBodies(testDate, obs);
-assert.equal(solar.length, 9, 'Should compute Sun, Moon, and 7 planets');
+assert.equal(solar.length, 10, 'Should compute Sun, Moon, 7 planets, and Pluto');
 for (const body of solar) {
   assert.ok(Number.isFinite(body.azimuth) && Number.isFinite(body.altitude), `${body.name} finite Alt/Az`);
 }
+
+// Verify Jupiter's 4 Galilean moons cluster closely around Jupiter
+const jupiter = solar.find((b) => b.key === 'Jupiter');
+const jMoons = computeJupiterMoons(testDate, obs);
+assert.equal(jMoons.length, 4, 'Should compute Io, Europa, Ganymede, Callisto');
+for (const m of jMoons) {
+  const dAz = Math.abs(((m.azimuth - jupiter.azimuth + 540) % 360) - 180) * Math.cos((jupiter.altitude * Math.PI) / 180);
+  const dAlt = Math.abs(m.altitude - jupiter.altitude);
+  const sep = Math.hypot(dAz, dAlt);
+  assert.ok(sep < 0.35, `Galilean moon ${m.name} too far from Jupiter: ${sep.toFixed(3)}°`);
+}
+
+// Cross-check Keplerian solver (ecliptic -> equatorial J2000 frame) against astronomy-engine Mars
+const marsRef = Astronomy.HelioVector(Astronomy.Body.Mars, testDate);
+const marsKepler = computeKeplerHelioEquatorial(
+  {
+    epochJD: 2451545.0,
+    aAU: 1.52366231,
+    e: 0.09341233,
+    iDeg: 1.85061,
+    nodeDeg: 49.57854,
+    argDeg: 286.4623,
+    M0Deg: 19.41248,
+    nDegDay: 0.52402068,
+  },
+  dateToJulianDate(testDate)
+);
+const marsErrAU = Math.hypot(marsKepler.x - marsRef.x, marsKepler.y - marsRef.y, marsKepler.z - marsRef.z);
+assert.ok(marsErrAU < 0.04, `Kepler solver Mars error vs astronomy-engine too large: ${marsErrAU.toFixed(4)} AU`);
+
+// Propagate all 457 minor bodies + verify Ceres, Vesta, Eris, Halley distances
+const propagatedMinors = computeAllMinorBodies(MINOR_BODIES, testDate, obs);
+assert.equal(propagatedMinors.length, MINOR_BODIES.length);
+for (const mb of propagatedMinors) {
+  assert.ok(Number.isFinite(mb.azimuth) && Number.isFinite(mb.altitude), `${mb.name} finite Alt/Az`);
+}
+const ceres = propagatedMinors.find((m) => m.name === 'Ceres');
+assert.ok(ceres.helioDistAU > 2.4 && ceres.helioDistAU < 3.1, `Ceres r out of range: ${ceres.helioDistAU}`);
+const vesta = propagatedMinors.find((m) => m.name === 'Vesta');
+assert.ok(vesta.helioDistAU > 2.0 && vesta.helioDistAU < 2.7, `Vesta r out of range: ${vesta.helioDistAU}`);
+const halley = propagatedMinors.find((m) => /Halley/i.test(m.name));
+assert.ok(halley.helioDistAU > 0.55 && halley.helioDistAU < 36.0, `Halley r out of range: ${halley.helioDistAU}`);
+
+// Verify DSO horizontal projection (M 31)
+const m31 = DSOS.find((d) => d.desig === 'M 31');
+const m31Hor = computeDsoHorizontal(m31, testDate, obs);
+assert.ok(Number.isFinite(m31Hor.azimuth) && Number.isFinite(m31Hor.altitude), 'M 31 Alt/Az finite');
 
 const issOverhead = computeIssHorizontal(
   { latitude: 37.7749, longitude: -122.4194, altitudeKm: 420, velocityKmh: 27600, visibility: 'daylight' },

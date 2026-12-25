@@ -81,12 +81,14 @@ export function createStarfieldMaterial() {
       uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
       uFovScale: { value: 1.0 },
       uSkyDim: { value: 1.0 },
+      uLimitMag: { value: 6.2 },
     },
     vertexShader: /* glsl */ `
       attribute float aMag;
       attribute vec3 aColor;
       uniform float uPixelRatio;
       uniform float uFovScale;
+      uniform float uLimitMag;
       varying vec3 vColor;
       varying float vAlpha;
 
@@ -95,10 +97,14 @@ export function createStarfieldMaterial() {
         vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mvPosition;
 
-        // Brighter stars (negative/low mag) get larger crisp point size
-        float brightness = clamp(1.35 - aMag * 0.21, 0.18, 1.85);
-        gl_PointSize = clamp((brightness * 6.8 * uFovScale) * uPixelRatio, 1.8, 22.0);
-        vAlpha = clamp(1.08 - aMag * 0.14, 0.22, 1.0);
+        // Smoothly reveal fainter Hipparcos/Gaia stars (mag 6..7.5) as user zooms in
+        float magFade = 1.0 - smoothstep(uLimitMag - 1.1, uLimitMag + 0.35, aMag);
+        float brightness = clamp(1.38 - aMag * 0.185, 0.14, 1.9);
+        gl_PointSize = clamp((brightness * 6.4 * uFovScale) * uPixelRatio, 1.35, 22.0);
+        vAlpha = clamp(1.06 - aMag * 0.115, 0.18, 1.0) * magFade;
+        if (vAlpha < 0.02) {
+          gl_PointSize = 0.0;
+        }
       }
     `,
     fragmentShader: /* glsl */ `
@@ -107,16 +113,101 @@ export function createStarfieldMaterial() {
       varying float vAlpha;
 
       void main() {
+        if (vAlpha < 0.02) discard;
         vec2 uv = gl_PointCoord - vec2(0.5);
         float d = length(uv) * 2.0;
         if (d > 1.0) discard;
 
         // Sharp Airy-like stellar core + soft outer halo
-        float core = exp(-d * d * 7.5);
-        float halo = exp(-d * d * 2.2) * 0.35;
+        float core = exp(-d * d * 7.8);
+        float halo = exp(-d * d * 2.2) * 0.32;
         float intensity = clamp(core + halo, 0.0, 1.0);
 
-        gl_FragColor = vec4(vColor * (1.1 + core * 0.5), intensity * vAlpha * uSkyDim);
+        gl_FragColor = vec4(vColor * (1.08 + core * 0.5), intensity * vAlpha * uSkyDim);
+      }
+    `,
+  });
+}
+
+export function createDsoMaterial() {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+      uFovScale: { value: 1.0 },
+      uSkyDim: { value: 1.0 },
+      uLimitMag: { value: 9.8 },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aMag;
+      attribute float aKind;
+      attribute float aSize;
+      attribute vec3 aColor;
+      uniform float uPixelRatio;
+      uniform float uFovScale;
+      uniform float uLimitMag;
+      varying vec3 vColor;
+      varying float vAlpha;
+      varying float vKind;
+
+      void main() {
+        vColor = aColor;
+        vKind = aKind;
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mvPosition;
+
+        float fade = 1.0 - smoothstep(uLimitMag - 1.5, uLimitMag + 0.8, aMag);
+        float sizeBoost = clamp(aSize * 0.14, 1.0, 3.0);
+        gl_PointSize = clamp((7.2 + sizeBoost * 2.6) * uFovScale * uPixelRatio, 4.0, 26.0);
+        vAlpha = clamp(0.68 - max(0.0, aMag - 4.0) * 0.045, 0.22, 0.72) * fade;
+        if (vAlpha < 0.03) {
+          gl_PointSize = 0.0;
+        }
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uSkyDim;
+      varying vec3 vColor;
+      varying float vAlpha;
+      varying float vKind;
+
+      void main() {
+        if (vAlpha < 0.03) discard;
+        vec2 uv = gl_PointCoord - vec2(0.5);
+        float d = length(uv) * 2.0;
+        if (d > 1.0) discard;
+
+        float shape = 0.0;
+        if (vKind < 0.5) {
+          // Galaxy: tilted elliptical marker
+          vec2 p = vec2(uv.x * 0.78 + uv.y * 0.45, -uv.x * 0.45 + uv.y * 0.78) * 2.4;
+          float ed = length(vec2(p.x * 0.85, p.y * 1.55));
+          float ring = exp(-pow((ed - 0.72) * 5.2, 2.0)) * 0.75;
+          float core = exp(-ed * ed * 4.5) * 0.55;
+          shape = ring + core;
+        } else if (vKind < 2.5) {
+          // Globular / Open cluster: crisp ring + soft core
+          float ring = exp(-pow((d - 0.68) * 6.0, 2.0)) * 0.85;
+          float core = vKind < 1.5 ? exp(-d * d * 8.0) * 0.65 : 0.0;
+          shape = ring + core;
+        } else if (vKind > 3.5 && vKind < 4.5) {
+          // Planetary nebula: tight bright ring + central star
+          float ring = exp(-pow((d - 0.56) * 7.5, 2.0)) * 0.9;
+          float core = exp(-d * d * 18.0) * 0.7;
+          shape = ring + core;
+        } else {
+          // Emission / Reflection / Dark nebula / SNR: soft diffuse diamond-glow
+          float diamond = max(abs(uv.x), abs(uv.y)) * 2.0;
+          float outline = exp(-pow((diamond - 0.68) * 6.2, 2.0)) * 0.62;
+          float glow = exp(-d * d * 3.0) * 0.4;
+          shape = outline + glow;
+        }
+
+        float alpha = clamp(shape, 0.0, 1.0) * vAlpha * uSkyDim;
+        if (alpha < 0.02) discard;
+        gl_FragColor = vec4(vColor, alpha);
       }
     `,
   });

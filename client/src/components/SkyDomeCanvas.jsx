@@ -1,13 +1,14 @@
 import React, { useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import CONSTELLATIONS from '../data/constellations.json';
-import STARS from '../data/stars.json';
+import { DSOS, DSO_TYPE_COLORS, STARS } from '../utils/catalogs.js';
 import {
   CARDINALS,
   SKY_RADIUS,
   azAltToVector3,
   bvToRgb,
   computeConstellationHorizontal,
+  computeDsoHorizontal,
   computeStarHorizontal,
   eqjToThreeQuaternion,
   eqjToUnitVector3,
@@ -23,6 +24,7 @@ import {
 } from '../utils/gyroOrientation.js';
 import {
   createAtmosphereMaterial,
+  createDsoMaterial,
   createLunarSurfaceTexture,
   createMoonMaterial,
   createStarfieldMaterial,
@@ -68,6 +70,39 @@ function buildStarfieldGeometry() {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setAttribute('aMag', new THREE.BufferAttribute(mags, 1));
+  geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+  return geometry;
+}
+
+function buildDsoGeometry() {
+  const count = DSOS.length;
+  const positions = new Float32Array(count * 3);
+  const mags = new Float32Array(count);
+  const kinds = new Float32Array(count);
+  const sizes = new Float32Array(count);
+  const colors = new Float32Array(count * 3);
+  const radius = SKY_RADIUS - 13;
+
+  for (let i = 0; i < count; i += 1) {
+    const d = DSOS[i];
+    const dir = eqjToUnitVector3(d.ra, d.dec);
+    positions[i * 3] = dir.x * radius;
+    positions[i * 3 + 1] = dir.y * radius;
+    positions[i * 3 + 2] = dir.z * radius;
+    mags[i] = d.mag !== null ? d.mag : d.isMessier || d.isCaldwell ? 8.5 : 11.5;
+    kinds[i] = d.typeIndex;
+    sizes[i] = d.majAx || 4;
+    const [r, g, b] = DSO_TYPE_COLORS[d.typeIndex] || DSO_TYPE_COLORS[10];
+    colors[i * 3] = r;
+    colors[i * 3 + 1] = g;
+    colors[i * 3 + 2] = b;
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('aMag', new THREE.BufferAttribute(mags, 1));
+  geometry.setAttribute('aKind', new THREE.BufferAttribute(kinds, 1));
+  geometry.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
   geometry.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
   return geometry;
 }
@@ -210,6 +245,8 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     simDate,
     observer,
     solarBodies,
+    jupiterMoons,
+    minorBodies,
     issObject,
     selectedObject,
     onSelectObject,
@@ -232,6 +269,8 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     simDate,
     observer,
     solarBodies,
+    jupiterMoons,
+    minorBodies,
     issObject,
     selectedObject,
     toggles,
@@ -243,6 +282,8 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     simDate,
     observer,
     solarBodies,
+    jupiterMoons,
+    minorBodies,
     issObject,
     selectedObject,
     toggles,
@@ -329,6 +370,11 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     const eqGridLines = new THREE.LineSegments(buildEquatorialGridGeometry(), eqGridMat);
     celestialGroup.add(eqGridLines);
 
+    // Deep Sky Objects (Messier, Caldwell, NGC/IC, nebulae, galaxies, clusters)
+    const dsoMaterial = createDsoMaterial();
+    const dsoPoints = new THREE.Points(buildDsoGeometry(), dsoMaterial);
+    celestialGroup.add(dsoPoints);
+
     // 3. Horizontal Azimuthal Grid
     const azGridMat = new THREE.LineBasicMaterial({
       color: 0x2d6a7e,
@@ -337,6 +383,20 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
     });
     const azGridLines = new THREE.LineSegments(buildAzimuthalGridGeometry(), azGridMat);
     scene.add(azGridLines);
+
+    // Minor bodies (dwarf planets, TNOs, asteroids, comets) in horizontal space
+    const minorGeom = new THREE.BufferGeometry();
+    const minorMat = new THREE.PointsMaterial({
+      size: 4.5,
+      sizeAttenuation: false,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    const minorPoints = new THREE.Points(minorGeom, minorMat);
+    scene.add(minorPoints);
+    let lastMinorBodiesRef = null;
 
     // 4. Solar system meshes
     const solarGroup = new THREE.Group();
@@ -359,6 +419,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       { id: 'Saturn', color: 0xe8d8ae, r: 3.2, glow: 14, hasRing: true },
       { id: 'Uranus', color: 0x9ce0eb, r: 2.3, glow: 9 },
       { id: 'Neptune', color: 0x6f9fff, r: 2.3, glow: 9 },
+      { id: 'Pluto', color: 0xd7c5b2, r: 1.7, glow: 6.5 },
     ]) {
       const holder = new THREE.Group();
       const geom = new THREE.SphereGeometry(def.r, 24, 24);
@@ -400,6 +461,22 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       bodyNodes[def.id] = holder;
     }
 
+    const moonNodes = {};
+    for (const def of [
+      { key: 'io', color: 0xf4d36e },
+      { key: 'europa', color: 0xdce4ef },
+      { key: 'ganymede', color: 0xc9c2b2 },
+      { key: 'callisto', color: 0x9b968d },
+    ]) {
+      const mMesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.55, 10, 10),
+        new THREE.MeshBasicMaterial({ color: def.color })
+      );
+      mMesh.visible = false;
+      solarGroup.add(mMesh);
+      moonNodes[def.key] = mMesh;
+    }
+
     // 5. Horizon & Ground Landscape (added AFTER stars/planets or rendered with depthTest so horizon occludes below-horizon sky when enabled)
     const groundGroup = buildHorizonLandscape();
     scene.add(groundGroup);
@@ -410,6 +487,11 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       camera,
       atmoMaterial,
       starMaterial,
+      dsoMaterial,
+      dsoPoints,
+      minorPoints,
+      minorGeom,
+      minorMat,
       celestialGroup,
       constellationLines,
       eqGridLines,
@@ -417,6 +499,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       groundGroup,
       moonMat,
       bodyNodes,
+      moonNodes,
     };
 
     // Build imperative 2D overlay DOM nodes for zero-lag 60fps label projection
@@ -443,7 +526,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         };
       });
 
-      const brightNamedStars = STARS.filter((s) => s.name && s.mag <= 3.1).map((s) => {
+      const brightNamedStars = STARS.filter((s) => s.name && s.mag <= 3.6).map((s) => {
         const el = document.createElement('div');
         el.className = 'sky-object-label';
         el.textContent = s.name;
@@ -460,8 +543,28 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         };
       });
 
+      const dsoLabelItems = DSOS.filter(
+        (d) => d.isMessier || (d.isCaldwell && d.mag !== null && d.mag <= 8.5)
+      ).map((d) => {
+        const el = document.createElement('div');
+        el.className = 'sky-object-label dso';
+        el.textContent = d.name ? `${d.desig} ${d.name}` : d.desig;
+        el.style.display = 'none';
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const { simDate: dt, observer: obs } = stateRef.current;
+          onSelectObject(computeDsoHorizontal(d, dt, obs));
+        });
+        labelsLayer.appendChild(el);
+        return {
+          ...d,
+          eqjVec: eqjToUnitVector3(d.ra, d.dec).multiplyScalar(SKY_RADIUS - 13),
+          el,
+        };
+      });
+
       const solarEls = {};
-      for (const id of ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune']) {
+      for (const id of ['Sun', 'Moon', 'Mercury', 'Venus', 'Mars', 'Jupiter', 'Saturn', 'Uranus', 'Neptune', 'Pluto']) {
         const el = document.createElement('div');
         el.className = 'sky-object-label planet';
         el.textContent = id;
@@ -473,6 +576,26 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         labelsLayer.appendChild(el);
         solarEls[id] = el;
       }
+
+      const moonEls = {};
+      for (const key of ['io', 'europa', 'ganymede', 'callisto']) {
+        const el = document.createElement('div');
+        el.className = 'sky-object-label moon';
+        el.textContent = key.charAt(0).toUpperCase() + key.slice(1);
+        el.style.display = 'none';
+        el.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const m = (stateRef.current.jupiterMoons || []).find((x) => x.key === key);
+          if (m) onSelectObject(m);
+        });
+        labelsLayer.appendChild(el);
+        moonEls[key] = el;
+      }
+
+      const selectedMinorLabelEl = document.createElement('div');
+      selectedMinorLabelEl.className = 'sky-object-label minor';
+      selectedMinorLabelEl.style.display = 'none';
+      labelsLayer.appendChild(selectedMinorLabelEl);
 
       const issMarkerEl = document.createElement('div');
       issMarkerEl.className = 'sky-iss-marker';
@@ -506,7 +629,10 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         cardinalEls,
         constellationEls,
         brightNamedStars,
+        dsoLabelItems,
         solarEls,
+        moonEls,
+        selectedMinorLabelEl,
         issMarkerEl,
         issLabelEl,
         reticleEl,
@@ -576,7 +702,15 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       const px = clientX - rect.left;
       const py = clientY - rect.top;
 
-      const { solarBodies: bodies, issObject: iss, simDate: d, observer: obs, toggles: tg } = stateRef.current;
+      const {
+        solarBodies: bodies,
+        jupiterMoons: jMoons,
+        minorBodies: minors,
+        issObject: iss,
+        simDate: d,
+        observer: obs,
+        toggles: tg,
+      } = stateRef.current;
       const proj = new THREE.Vector3();
       const candidates = [];
 
@@ -606,11 +740,57 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         }
       }
 
-      // Check stars in EQJ transformed to world space
+      if (Array.isArray(jMoons) && viewRef.current.fov < 25) {
+        for (const m of jMoons) {
+          if (tg.landscape && m.altitude < -2) continue;
+          const p = projectPoint(azAltToVector3(m.azimuth, m.altitude, 479));
+          if (p) {
+            const dist = Math.hypot(p.sx - px, p.sy - py);
+            if (dist < 18) candidates.push({ dist, priority: 1, obj: m });
+          }
+        }
+      }
+
+      // Check Deep Sky Objects (Messier, Caldwell, NGC/IC, nebulae, galaxies)
       const worldStar = new THREE.Vector3();
-      const starLimitMag = viewRef.current.fov < 35 ? 5.2 : 4.2;
+      if (tg.dsos) {
+        const dsoLimitMag = viewRef.current.fov < 25 ? 13 : viewRef.current.fov < 50 ? 10.5 : 8.5;
+        for (const dso of DSOS) {
+          if (!dso.isMessier && !dso.isCaldwell && dso.mag !== null && dso.mag > dsoLimitMag) continue;
+          worldStar
+            .copy(eqjToUnitVector3(dso.ra, dso.dec))
+            .multiplyScalar(SKY_RADIUS - 13)
+            .applyQuaternion(celestialGroup.quaternion);
+          if (tg.landscape && worldStar.y < -6) continue;
+          const p = projectPoint(worldStar);
+          if (p) {
+            const dist = Math.hypot(p.sx - px, p.sy - py);
+            if (dist < 22) {
+              candidates.push({ dist: dist + (dso.isMessier ? 0 : 4), priority: 2, dso });
+            }
+          }
+        }
+      }
+
+      // Check minor bodies (dwarf planets, TNOs, asteroids, comets)
+      if (tg.minorBodies && Array.isArray(minors)) {
+        for (const mb of minors) {
+          if (tg.landscape && mb.altitude < -2) continue;
+          if (mb.typeCode !== 'DP' && viewRef.current.fov > 55 && mb.magnitude !== null && mb.magnitude > 9.5) continue;
+          const p = projectPoint(azAltToVector3(mb.azimuth, mb.altitude, 478));
+          if (p) {
+            const dist = Math.hypot(p.sx - px, p.sy - py);
+            if (dist < 18) {
+              candidates.push({ dist: dist + (mb.typeCode === 'DP' ? 2 : 8), priority: 2, obj: mb });
+            }
+          }
+        }
+      }
+
+      // Check stars in EQJ transformed to world space (sorted brightest-first)
+      const starLimitMag = viewRef.current.fov < 25 ? 7.5 : viewRef.current.fov < 45 ? 6.4 : 5.2;
       for (const s of STARS) {
-        if (s.mag > starLimitMag) continue;
+        if (s.mag > starLimitMag) break;
         worldStar
           .copy(eqjToUnitVector3(s.ra, s.dec))
           .multiplyScalar(SKY_RADIUS - 10)
@@ -621,7 +801,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
           const dist = Math.hypot(p.sx - px, p.sy - py);
           if (dist < 20) {
             candidates.push({
-              dist: dist + Math.max(0, s.mag) * 1.6,
+              dist: dist + Math.max(0, s.mag) * 1.4,
               priority: 2,
               star: s,
             });
@@ -654,6 +834,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         return;
       }
       if (best.obj) onSelectObject(best.obj);
+      else if (best.dso) onSelectObject(computeDsoHorizontal(best.dso, d, obs));
       else if (best.star) onSelectObject(computeStarHorizontal(best.star, d, obs));
       else if (best.constellation) onSelectObject(computeConstellationHorizontal(best.constellation, d, obs));
     };
@@ -727,6 +908,8 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         simDate: curDate,
         observer: curObs,
         solarBodies: curBodies,
+        jupiterMoons: curMoons,
+        minorBodies: curMinors,
         issObject: curIss,
         selectedObject: curSelected,
         toggles: curToggles,
@@ -803,8 +986,16 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         ? Math.max(0.08, Math.min(1.0, 1.0 - (sunAltDeg + 12) / 18))
         : 1.0;
 
-      starMaterial.uniforms.uFovScale.value = Math.min(1.8, Math.max(0.75, 70 / camera.fov));
+      const fovScale = Math.min(1.85, Math.max(0.75, 70 / camera.fov));
+      starMaterial.uniforms.uFovScale.value = fovScale;
       starMaterial.uniforms.uSkyDim.value = daylightDim;
+      // Dynamically reveal faint Hipparcos/Gaia DR3 stars (up to mag 7.6) when zooming in
+      starMaterial.uniforms.uLimitMag.value = Math.max(5.5, Math.min(7.8, 7.9 - camera.fov * 0.03));
+
+      dsoMaterial.uniforms.uFovScale.value = fovScale;
+      dsoMaterial.uniforms.uSkyDim.value = daylightDim;
+      dsoMaterial.uniforms.uLimitMag.value = Math.max(7.2, Math.min(12.2, 13.0 - camera.fov * 0.075));
+
       moonMat.uniforms.uSunDir.value.copy(sunDir);
       moonMat.uniforms.uSkyDim.value = daylightDim;
 
@@ -812,7 +1003,37 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       constellationLines.visible = curToggles.constellations;
       eqGridLines.visible = curToggles.eqGrid;
       azGridLines.visible = curToggles.azGrid;
+      dsoPoints.visible = curToggles.dsos !== false;
+      minorPoints.visible = curToggles.minorBodies !== false;
       groundGroup.visible = curToggles.landscape;
+
+      // Rebuild minor-body GPU buffers only when the propagated batch reference updates
+      if (Array.isArray(curMinors) && curMinors !== lastMinorBodiesRef) {
+        lastMinorBodiesRef = curMinors;
+        const n = curMinors.length;
+        const pos = new Float32Array(n * 3);
+        const col = new Float32Array(n * 3);
+        for (let i = 0; i < n; i += 1) {
+          const mb = curMinors[i];
+          azAltToVector3(mb.azimuth, mb.altitude, 478, tmpVec);
+          pos[i * 3] = tmpVec.x;
+          pos[i * 3 + 1] = tmpVec.y;
+          pos[i * 3 + 2] = tmpVec.z;
+          if (mb.typeCode === 'DP') {
+            col[i * 3] = 0.96; col[i * 3 + 1] = 0.78; col[i * 3 + 2] = 0.52;
+          } else if (mb.typeCode === 'COM') {
+            col[i * 3] = 0.52; col[i * 3 + 1] = 0.9; col[i * 3 + 2] = 1.0;
+          } else if (mb.typeCode === 'TNO') {
+            col[i * 3] = 0.74; col[i * 3 + 1] = 0.68; col[i * 3 + 2] = 0.98;
+          } else {
+            col[i * 3] = 0.58; col[i * 3 + 1] = 0.72; col[i * 3 + 2] = 0.85;
+          }
+        }
+        minorGeom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+        minorGeom.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        minorGeom.computeBoundingSphere();
+      }
+      minorMat.opacity = daylightDim * (camera.fov < 35 ? 0.88 : 0.42);
 
       // Position solar system bodies
       const planetScale = Math.max(0.55, Math.min(1.25, camera.fov / 68));
@@ -823,6 +1044,18 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
         node.scale.setScalar(planetScale);
         if (body.key === 'Moon' || body.key === 'Saturn') {
           node.lookAt(0, 0, 0);
+        }
+      }
+
+      if (Array.isArray(curMoons)) {
+        for (const m of curMoons) {
+          const mNode = moonNodes[m.key];
+          if (!mNode) continue;
+          mNode.visible = camera.fov < 25 || curSelected?.id === m.id;
+          if (mNode.visible) {
+            azAltToVector3(m.azimuth, m.altitude, 479, mNode.position);
+            mNode.scale.setScalar(Math.max(0.4, Math.min(1.0, camera.fov / 32)));
+          }
         }
       }
 
@@ -879,7 +1112,7 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
           }
         }
 
-        const starMagLabelCutoff = camera.fov < 35 ? 3.1 : camera.fov < 65 ? 2.1 : 1.35;
+        const starMagLabelCutoff = camera.fov < 25 ? 3.6 : camera.fov < 45 ? 2.8 : camera.fov < 65 ? 2.1 : 1.35;
         for (const s of pool.brightNamedStars) {
           if (s.mag > starMagLabelCutoff || daylightDim < 0.25) {
             s.el.style.display = 'none';
@@ -901,10 +1134,41 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
           }
         }
 
+        // Deep Sky Object labels (Messier / bright Caldwell, capped cleanly so mobile stays readable)
+        const showDsos = curToggles.dsos !== false && daylightDim >= 0.35;
+        const dsoLabelMagCutoff = camera.fov < 25 ? 10.5 : camera.fov < 48 ? 7.8 : 5.4;
+        let visibleDsoLabels = 0;
+        for (const d of pool.dsoLabelItems) {
+          const dMag = d.mag !== null ? d.mag : 9.0;
+          if (!showDsos || dMag > dsoLabelMagCutoff || visibleDsoLabels >= 36) {
+            d.el.style.display = 'none';
+            continue;
+          }
+          tmpVec.copy(d.eqjVec).applyQuaternion(celestialGroup.quaternion);
+          if (curToggles.landscape && tmpVec.y < 2) {
+            d.el.style.display = 'none';
+            continue;
+          }
+          const p = projectToScreen(tmpVec, width, height);
+          if (p) {
+            visibleDsoLabels += 1;
+            d.el.style.display = 'block';
+            d.el.style.left = `${p.x}px`;
+            d.el.style.top = `${p.y}px`;
+            applyLabelRoll(d.el, 'translate(10px, -50%)', smoothedLabelRollDeg);
+          } else {
+            d.el.style.display = 'none';
+          }
+        }
+
         for (const body of curBodies) {
           const el = pool.solarEls[body.key];
           if (!el) continue;
           if (curToggles.landscape && body.altitude < -1.5) {
+            el.style.display = 'none';
+            continue;
+          }
+          if (body.key === 'Pluto' && camera.fov > 55 && curSelected?.id !== body.id) {
             el.style.display = 'none';
             continue;
           }
@@ -917,6 +1181,44 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
           } else {
             el.style.display = 'none';
           }
+        }
+
+        // Galilean moon labels when zoomed in close around Jupiter (or selected)
+        if (Array.isArray(curMoons)) {
+          for (const m of curMoons) {
+            const el = pool.moonEls[m.key];
+            if (!el) continue;
+            const showMoon = (camera.fov < 22 || curSelected?.id === m.id) && (!curToggles.landscape || m.altitude >= -1);
+            if (!showMoon) {
+              el.style.display = 'none';
+              continue;
+            }
+            const p = projectToScreen(azAltToVector3(m.azimuth, m.altitude, 479, tmpVec), width, height);
+            if (p) {
+              el.style.display = 'block';
+              el.style.left = `${p.x}px`;
+              el.style.top = `${p.y}px`;
+              applyLabelRoll(el, 'translate(10px, -50%)', smoothedLabelRollDeg);
+            } else {
+              el.style.display = 'none';
+            }
+          }
+        }
+
+        // Show label for currently selected minor body or DSO outside default label set
+        if (curSelected && curSelected.category === 'minor' && (!curToggles.landscape || curSelected.altitude >= -2)) {
+          const p = projectToScreen(azAltToVector3(curSelected.azimuth, curSelected.altitude, 478, tmpVec), width, height);
+          if (p) {
+            pool.selectedMinorLabelEl.textContent = curSelected.name;
+            pool.selectedMinorLabelEl.style.display = 'block';
+            pool.selectedMinorLabelEl.style.left = `${p.x}px`;
+            pool.selectedMinorLabelEl.style.top = `${p.y}px`;
+            applyLabelRoll(pool.selectedMinorLabelEl, 'translate(10px, -50%)', smoothedLabelRollDeg);
+          } else {
+            pool.selectedMinorLabelEl.style.display = 'none';
+          }
+        } else {
+          pool.selectedMinorLabelEl.style.display = 'none';
         }
 
         if (curIss && (!curToggles.landscape || curIss.altitude >= -2)) {
@@ -985,6 +1287,10 @@ const SkyDomeCanvas = React.forwardRef(function SkyDomeCanvas(
       canvas.removeEventListener('pointercancel', onPointerUp);
       canvas.removeEventListener('wheel', onWheel);
       renderer.dispose();
+      dsoPoints.geometry.dispose();
+      dsoMaterial.dispose();
+      minorGeom.dispose();
+      minorMat.dispose();
       lunarTex.dispose();
       sunGlowTex.dispose();
       planetGlowTex.dispose();

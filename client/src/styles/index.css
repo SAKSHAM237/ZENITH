@@ -138,6 +138,24 @@ select {
   color: #f3dbb3;
 }
 
+.sky-object-label.moon {
+  font-size: 9.5px;
+  color: #dce4ef;
+  opacity: 0.85;
+}
+
+.sky-object-label.dso {
+  font-size: 10px;
+  letter-spacing: 0.03em;
+  color: rgba(244, 178, 194, 0.86);
+}
+
+.sky-object-label.minor {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: rgba(164, 212, 232, 0.9);
+}
+
 .sky-object-label.iss {
   font-family: var(--font-mono);
   font-size: 10.5px;

@@ -4,6 +4,9 @@ import * as THREE from 'three';
 export const SKY_RADIUS = 500;
 const DEG2RAD = Math.PI / 180;
 const RAD2DEG = 180 / Math.PI;
+const J2000_OBLIQUITY_RAD = 23.4392911 * DEG2RAD;
+const COS_OBL = Math.cos(J2000_OBLIQUITY_RAD);
+const SIN_OBL = Math.sin(J2000_OBLIQUITY_RAD);
 
 export const SOLAR_BODIES = [
   { id: 'Sun', body: Astronomy.Body.Sun, name: 'Sun', type: 'Star (G2V)', color: '#fff4d4', baseSize: 18 },
@@ -15,6 +18,14 @@ export const SOLAR_BODIES = [
   { id: 'Saturn', body: Astronomy.Body.Saturn, name: 'Saturn', type: 'Gas Giant', color: '#e8d7ab', baseSize: 7 },
   { id: 'Uranus', body: Astronomy.Body.Uranus, name: 'Uranus', type: 'Ice Giant', color: '#9de0ea', baseSize: 5 },
   { id: 'Neptune', body: Astronomy.Body.Neptune, name: 'Neptune', type: 'Ice Giant', color: '#6b9cff', baseSize: 5 },
+  { id: 'Pluto', body: Astronomy.Body.Pluto, name: 'Pluto', type: 'Dwarf Planet', color: '#d7c5b2', baseSize: 3.4 },
+];
+
+const GALILEAN_MOON_DEFS = [
+  { key: 'io', name: 'Io', mag: 5.02, color: '#f4d36e' },
+  { key: 'europa', name: 'Europa', mag: 5.29, color: '#dce4ef' },
+  { key: 'ganymede', name: 'Ganymede', mag: 4.61, color: '#c9c2b2' },
+  { key: 'callisto', name: 'Callisto', mag: 5.65, color: '#9b968d' },
 ];
 
 export const CARDINALS = [
@@ -61,7 +72,7 @@ export function vector3ToAzAlt(vec) {
  * Converts J2000 Equatorial (RA in hours, Dec in degrees) to EQJ unit vector matching astronomy-engine.
  */
 export function eqjToUnitVector3(raHours, decDeg) {
-  const raRad = (raHours * 15) * DEG2RAD;
+  const raRad = raHours * 15 * DEG2RAD;
   const decRad = decDeg * DEG2RAD;
   const cosDec = Math.cos(decRad);
   return new THREE.Vector3(
@@ -78,8 +89,6 @@ export function eqjToUnitVector3(raHours, decDeg) {
 export function eqjToThreeQuaternion(date, observer, targetQuat = new THREE.Quaternion()) {
   const rotMatrix = Astronomy.Rotation_EQJ_HOR(date, observer);
   const r = rotMatrix.rot;
-  // astronomy-engine RotateVector uses rot[col][row] to output HOR (x=north, y=west, z=zenith)
-  // Three.js world frame: X_three=East=-y_hor, Y_three=Zenith=+z_hor, Z_three=South=-x_hor
   const m = new THREE.Matrix4().set(
     -r[0][1], -r[1][1], -r[2][1], 0,
      r[0][2],  r[1][2],  r[2][2], 0,
@@ -87,6 +96,10 @@ export function eqjToThreeQuaternion(date, observer, targetQuat = new THREE.Quat
      0,        0,        0,       1
   );
   return targetQuat.setFromRotationMatrix(m);
+}
+
+export function dateToJulianDate(date) {
+  return date.getTime() / 86400000 + 2440587.5;
 }
 
 export function getCompassCardinal(azDeg) {
@@ -175,7 +188,7 @@ export function computeRiseSetTimes(body, observer, date, starCoords = null) {
   }
 
   const result = { riseTime, setTime };
-  if (riseSetCache.size > 400) {
+  if (riseSetCache.size > 500) {
     riseSetCache.clear();
   }
   riseSetCache.set(dayKey, result);
@@ -220,6 +233,195 @@ export function computeSolarSystemBodies(date, observer) {
   });
 }
 
+/**
+ * Computes topocentric positions of Jupiter's 4 Galilean moons (Io, Europa, Ganymede, Callisto)
+ * using astronomy-engine's exact Jovicentric ephemeris.
+ */
+export function computeJupiterMoons(date, observer) {
+  const jm = Astronomy.JupiterMoons(date);
+  const jupHelio = Astronomy.HelioVector(Astronomy.Body.Jupiter, date);
+  const earthHelio = Astronomy.HelioVector(Astronomy.Body.Earth, date);
+  const rot = Astronomy.Rotation_EQJ_HOR(date, observer);
+  const time = new Astronomy.AstroTime(date);
+
+  return GALILEAN_MOON_DEFS.map((def) => {
+    const m = jm[def.key];
+    const gx = jupHelio.x + m.x - earthHelio.x;
+    const gy = jupHelio.y + m.y - earthHelio.y;
+    const gz = jupHelio.z + m.z - earthHelio.z;
+    const dist = Math.hypot(gx, gy, gz);
+    const ra = ((Math.atan2(gy, gx) * 12) / Math.PI + 24) % 24;
+    const dec = Math.asin(Math.max(-1, Math.min(1, gz / dist))) * RAD2DEG;
+    const horVec = Astronomy.RotateVector(rot, new Astronomy.Vector(gx, gy, gz, time));
+    const sph = Astronomy.HorizonFromVector(horVec, 'normal');
+
+    return {
+      id: `moon:${def.key}`,
+      key: def.key,
+      name: def.name,
+      category: 'jupitermoon',
+      type: 'Galilean Moon (Jupiter)',
+      color: def.color,
+      ra,
+      dec,
+      azimuth: sph.lon,
+      altitude: sph.lat,
+      magnitude: def.mag,
+      distanceLabel: `${dist.toFixed(3)} AU`,
+      riseTime: null,
+      setTime: null,
+    };
+  });
+}
+
+/**
+ * Solves Kepler's equation M = E - e*sin(E) in radians for elliptical orbits (0 <= e < 0.999)
+ * and returns heliocentric J2000 equatorial vector (AU) + heliocentric distance r (AU).
+ */
+export function computeKeplerHelioEquatorial(elem, jd) {
+  const { epochJD, iDeg, nodeDeg, argDeg, e, aAU, M0Deg, nDegDay } = elem;
+  const dt = jd - epochJD;
+  let M = (M0Deg + nDegDay * dt) * DEG2RAD;
+  M = ((M + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI;
+
+  // Initial guess tuned for both low-e asteroids and high-e periodic comets (e.g. Halley e=0.967)
+  let E = e > 0.8 ? Math.sign(M || 1) * Math.PI * 0.85 : M + e * Math.sin(M);
+  for (let k = 0; k < 12; k += 1) {
+    const f = E - e * Math.sin(E) - M;
+    const fp = 1 - e * Math.cos(E);
+    const step = f / fp;
+    E -= step;
+    if (Math.abs(step) < 1e-10) break;
+  }
+
+  const cosE = Math.cos(E);
+  const sinE = Math.sin(E);
+  const xOrb = aAU * (cosE - e);
+  const yOrb = aAU * Math.sqrt(Math.max(0, 1 - e * e)) * sinE;
+  const r = Math.hypot(xOrb, yOrb);
+
+  const cosO = Math.cos(nodeDeg * DEG2RAD);
+  const sinO = Math.sin(nodeDeg * DEG2RAD);
+  const cosW = Math.cos(argDeg * DEG2RAD);
+  const sinW = Math.sin(argDeg * DEG2RAD);
+  const cosI = Math.cos(iDeg * DEG2RAD);
+  const sinI = Math.sin(iDeg * DEG2RAD);
+
+  // Perifocal -> Heliocentric Ecliptic J2000
+  const xEcl =
+    (cosO * cosW - sinO * sinW * cosI) * xOrb +
+    (-cosO * sinW - sinO * cosW * cosI) * yOrb;
+  const yEcl =
+    (sinO * cosW + cosO * sinW * cosI) * xOrb +
+    (-sinO * sinW + cosO * cosW * cosI) * yOrb;
+  const zEcl = sinW * sinI * xOrb + cosW * sinI * yOrb;
+
+  // Heliocentric Ecliptic J2000 -> Equatorial J2000
+  return {
+    x: xEcl,
+    y: yEcl * COS_OBL - zEcl * SIN_OBL,
+    z: yEcl * SIN_OBL + zEcl * COS_OBL,
+    r,
+  };
+}
+
+function estimateMinorBodyMag(elem, rAU, deltaAU) {
+  if (!Number.isFinite(elem.absMag) || rAU <= 0 || deltaAU <= 0) return null;
+  if (elem.typeCode === 'COM') {
+    const k = Math.max(2, Math.min(8, elem.slope || 4));
+    return elem.absMag + 5 * Math.log10(deltaAU) + 2.5 * k * Math.log10(rAU);
+  }
+  return elem.absMag + 5 * Math.log10(rAU * deltaAU);
+}
+
+/**
+ * Computes topocentric horizontal positions for a single Stellarium minor body.
+ */
+export function computeMinorBodyHorizontal(elem, date, observer, earthHelio = null, rot = null) {
+  const jd = dateToJulianDate(date);
+  const helio = computeKeplerHelioEquatorial(elem, jd);
+  const eVec = earthHelio || Astronomy.HelioVector(Astronomy.Body.Earth, date);
+  const rMat = rot || Astronomy.Rotation_EQJ_HOR(date, observer);
+  const time = new Astronomy.AstroTime(date);
+
+  const gx = helio.x - eVec.x;
+  const gy = helio.y - eVec.y;
+  const gz = helio.z - eVec.z;
+  const delta = Math.hypot(gx, gy, gz);
+  const ra = ((Math.atan2(gy, gx) * 12) / Math.PI + 24) % 24;
+  const dec = Math.asin(Math.max(-1, Math.min(1, gz / delta))) * RAD2DEG;
+  const horVec = Astronomy.RotateVector(rMat, new Astronomy.Vector(gx, gy, gz, time));
+  const sph = Astronomy.HorizonFromVector(horVec, 'normal');
+  const mag = estimateMinorBodyMag(elem, helio.r, delta);
+
+  return {
+    id: `minor:${elem.id}`,
+    key: elem.id,
+    name: elem.name,
+    category: 'minor',
+    typeCode: elem.typeCode,
+    type: elem.typeLabel,
+    ra,
+    dec,
+    azimuth: sph.lon,
+    altitude: sph.lat,
+    magnitude: Number.isFinite(mag) ? mag : null,
+    distanceLabel: `${delta.toFixed(3)} AU`,
+    helioDistAU: helio.r,
+    aAU: elem.aAU,
+    e: elem.e,
+    iDeg: elem.iDeg,
+    riseTime: null,
+    setTime: null,
+    elem,
+  };
+}
+
+/**
+ * Fast batch propagation for all 450+ Stellarium minor bodies sharing one Earth vector & rotation matrix.
+ */
+export function computeAllMinorBodies(minorList, date, observer) {
+  const jd = dateToJulianDate(date);
+  const earthHelio = Astronomy.HelioVector(Astronomy.Body.Earth, date);
+  const rot = Astronomy.Rotation_EQJ_HOR(date, observer);
+  const time = new Astronomy.AstroTime(date);
+
+  return minorList.map((elem) => {
+    const helio = computeKeplerHelioEquatorial(elem, jd);
+    const gx = helio.x - earthHelio.x;
+    const gy = helio.y - earthHelio.y;
+    const gz = helio.z - earthHelio.z;
+    const delta = Math.hypot(gx, gy, gz);
+    const ra = ((Math.atan2(gy, gx) * 12) / Math.PI + 24) % 24;
+    const dec = Math.asin(Math.max(-1, Math.min(1, gz / delta))) * RAD2DEG;
+    const horVec = Astronomy.RotateVector(rot, new Astronomy.Vector(gx, gy, gz, time));
+    const sph = Astronomy.HorizonFromVector(horVec, 'normal');
+    const mag = estimateMinorBodyMag(elem, helio.r, delta);
+
+    return {
+      id: `minor:${elem.id}`,
+      key: elem.id,
+      name: elem.name,
+      category: 'minor',
+      typeCode: elem.typeCode,
+      type: elem.typeLabel,
+      ra,
+      dec,
+      azimuth: sph.lon,
+      altitude: sph.lat,
+      magnitude: Number.isFinite(mag) ? mag : null,
+      distanceLabel: `${delta.toFixed(3)} AU`,
+      helioDistAU: helio.r,
+      aAU: elem.aAU,
+      e: elem.e,
+      iDeg: elem.iDeg,
+      riseTime: null,
+      setTime: null,
+      elem,
+    };
+  });
+}
+
 function eqjCoordsToHorizontal(raHours, decDeg, date, observer) {
   const eqjVec = eqjToUnitVector3(raHours, decDeg);
   const rot = Astronomy.Rotation_EQJ_HOR(date, observer);
@@ -241,8 +443,9 @@ export function computeStarHorizontal(star, date, observer) {
     key: String(star.id),
     name: star.name || `${star.bayer || 'HIP'} ${star.con || star.id}`.trim(),
     category: 'star',
-    type: star.con ? `Star (${star.con})` : 'Star',
+    type: star.con ? `Star (${star.con} • HIP ${star.id})` : `Star (HIP ${star.id})`,
     con: star.con || null,
+    bayer: star.bayer || null,
     ra: star.ra,
     dec: star.dec,
     azimuth: hor.azimuth,
@@ -252,6 +455,42 @@ export function computeStarHorizontal(star, date, observer) {
     distanceLabel: 'Extrasolar',
     riseTime,
     setTime,
+  };
+}
+
+export function computeDsoHorizontal(dso, date, observer) {
+  const hor = eqjCoordsToHorizontal(dso.ra, dso.dec, date, observer);
+  const { riseTime, setTime } = computeRiseSetTimes(null, observer, date, {
+    ra: dso.ra,
+    dec: dso.dec,
+  });
+
+  const distLabel =
+    dso.distKpc && dso.distKpc > 0
+      ? dso.distKpc >= 1000
+        ? `${(dso.distKpc / 1000).toFixed(2)} Mpc`
+        : `${dso.distKpc.toFixed(dso.distKpc < 10 ? 2 : 1)} kpc`
+      : 'Deep Sky';
+
+  return {
+    id: `dso:${dso.id}`,
+    key: String(dso.id),
+    name: dso.displayName || dso.desig,
+    desig: dso.desig,
+    category: 'dso',
+    type: dso.typeLabel,
+    typeCode: dso.typeCode,
+    ra: dso.ra,
+    dec: dso.dec,
+    azimuth: hor.azimuth,
+    altitude: hor.altitude,
+    magnitude: dso.mag,
+    majAx: dso.majAx,
+    aliases: dso.aliases,
+    distanceLabel: distLabel,
+    riseTime,
+    setTime,
+    dso,
   };
 }
 
@@ -328,7 +567,6 @@ export function computeIssHorizontal(issPoint, obsLatDeg, obsLonDeg, obsElevM = 
   const azimuth = ((Math.atan2(east, north) * RAD2DEG) % 360 + 360) % 360;
   const altitude = Math.atan2(up, horizDist) * RAD2DEG;
 
-  // Approximate topocentric RA / Dec
   const altRad = altitude * DEG2RAD;
   const azRad = azimuth * DEG2RAD;
   const sinDec = Math.max(-1, Math.min(1, sinLat0 * Math.sin(altRad) + cosLat0 * Math.cos(altRad) * Math.cos(azRad)));
